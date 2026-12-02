@@ -1,0 +1,7 @@
+{
+  "name": "cache-cost",
+  "version": "0.1.0",
+  "description": "Shows above the prompt what your next prompt's first request will cost, tracking prompt-cache warmth across time, rewinds, resumes and forks",
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}

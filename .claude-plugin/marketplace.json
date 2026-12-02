@@ -1,0 +1,5 @@
+{
+  "name": "claude-cache-cost",
+  "owner": { "name": "TellToldTold" },
+  "plugins": [{ "name": "cache-cost", "source": "./" }]
+}
