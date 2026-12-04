@@ -49,6 +49,8 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 
 The line appears above the prompt between turns. `/cache-cost` hides or shows it.
 
+`/cache-cost stats` shows how close the estimates have been. For each prompt you send, the mod saves what the line predicted next to what the API reported for that prompt's first request. It keeps the last 500. The stats show how often the cache read was right (within 5%), predicted versus actual cost, and the latest misses, both overall and grouped by situation (rewound, resumed, compacted...). The write side tends to run a little low, because Claude Code adds context at send time that the mod can't see.
+
 ## Caveats
 
 - Prices are list prices hardcoded in `hooks/estimate.ts` (fast mode and long-context premiums aside). Unknown models are priced as Opus 5.5 and flagged.

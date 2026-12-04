@@ -215,3 +215,68 @@ export function fmtDuration(ms: number): string {
   if (m >= 60) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
   return `${m}:${String(s % 60).padStart(2, '0')}`
 }
+
+/** One prompt's prediction, as the band showed it at submit, beside what the API reported. */
+export type Sample = {
+  at: number
+  model: string
+  note: string
+  predicted: { read: number; write: number; usd: number }
+  actual: { read: number; write: number; usd: number }
+}
+
+export type Usage = {
+  input_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  ephemeral_1h_input_tokens?: number
+  model: string
+}
+
+/** The input side of a request the API answered, priced like costOf. */
+export function actualCost(u: Usage): Sample['actual'] {
+  const read = u.cache_read_input_tokens
+  const p = priceOf(u.model, u.input_tokens + read + u.cache_creation_input_tokens)
+  const h1 = u.ephemeral_1h_input_tokens ?? 0
+  const m5 = u.cache_creation_input_tokens - h1 // the rest priced as 5 min, as /cost does
+  const usd = (read * p.read + (u.input_tokens + m5 * 1.25 + h1 * 2) * p.input) / 1e6
+  return { read, write: u.input_tokens + u.cache_creation_input_tokens, usd }
+}
+
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b)
+  return s.length ? s[Math.floor(s.length / 2)]! : 0
+}
+const pct = (x: number) => `${x >= 0 ? '+' : ''}${Math.round(x * 100)}%`
+const isReadRight = (s: Sample) =>
+  Math.abs(s.predicted.read - s.actual.read) <= Math.max(1000, 0.05 * s.actual.read)
+
+function line(log: readonly Sample[]): string {
+  const right = log.filter(isReadRight).length
+  const pred = log.reduce((n, s) => n + s.predicted.usd, 0)
+  const act = log.reduce((n, s) => n + s.actual.usd, 0)
+  const off = median(log.map(s => Math.abs(s.predicted.usd - s.actual.usd) / (s.actual.usd || 1)))
+  return (
+    `${log.length} prompts · cache read right ${right}/${log.length} · ` +
+    `predicted ${fmtUsd(pred)} vs actual ${fmtUsd(act)} (${pct(act ? pred / act - 1 : 0)}) · ` +
+    `median miss ${Math.round(off * 100)}%`
+  )
+}
+
+/** What `/cache-cost stats` prints: overall, then by note. */
+export function summarize(log: readonly Sample[]): string {
+  if (!log.length) return 'No prompts recorded yet: each prompt you send from now on is logged.'
+  const lines = [`All: ${line(log)}`]
+  const byNote = new Map<string, Sample[]>()
+  for (const s of log) byNote.set(s.note || 'plain', [...(byNote.get(s.note || 'plain') ?? []), s])
+  if (byNote.size > 1) for (const [note, xs] of byNote) lines.push(`${note}: ${line(xs)}`)
+  const misses = log.filter(s => !isReadRight(s)).slice(-3)
+  for (const s of misses) {
+    lines.push(
+      `miss ${new Date(s.at).toISOString().slice(0, 16).replace('T', ' ')}${s.note ? ` (${s.note})` : ''}: ` +
+        `read predicted ${fmtTokens(s.predicted.read)}, actual ${fmtTokens(s.actual.read)}`,
+    )
+  }
+  lines.push('"Cache read right" means within 5% (or 1k tokens) of what the API served.')
+  return lines.join('\n')
+}

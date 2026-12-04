@@ -9,6 +9,8 @@ import {
   LOOKBACK_ROWS,
   ONE_HOUR,
   type Row,
+  type Sample,
+  actualCost,
   costOf,
   fmtDuration,
   forgetBefore,
@@ -17,6 +19,7 @@ import {
   locate,
   prune,
   sameModel,
+  summarize,
 } from './estimate'
 
 // Bump the shape tag when Estimate's fields change.
@@ -46,6 +49,18 @@ async function loadTtl($: $): Promise<number> {
   return Number((await $.store.get('ttlMs')) ?? FIVE_MIN)
 }
 
+async function loadLog($: $): Promise<Sample[]> {
+  return ((await $.store.get('log')) ?? []) as Sample[]
+}
+
+const LOG_CAP = 500
+
+async function logSample($: $, pending: Omit<Sample, 'actual'>, u: TurnUsage) {
+  const log = await loadLog($)
+  log.push({ ...pending, actual: actualCost(u) })
+  await $.store.set('log', log.slice(-LOG_CAP))
+}
+
 // Module memory: reset on reload; everything durable is in $.store / $.state.
 const mem = {
   isTurnRunning: false,
@@ -56,6 +71,8 @@ const mem = {
   note: '',
   /** Set by a main-conversation compaction until refresh purges its stale anchors. */
   compactedAt: undefined as number | undefined,
+  /** The prediction for the prompt just submitted, until its first response. */
+  pending: null as Omit<Sample, 'actual'> | null,
 }
 
 async function refresh($: $) {
@@ -168,7 +185,7 @@ export const register: Register = on => {
     await $.store.set('anchors', prune(await loadAnchors($), now))
     await $.command.register({
       name: 'cache-cost',
-      description: 'Show or hide the next-prompt cost estimate above the prompt',
+      description: 'Show or hide the next-prompt cost estimate; "stats" shows how close past estimates were',
     })
 
     $.clock.every(2000, async () => {
@@ -183,7 +200,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'cache-cost' }, async $ => {
+  on('command.run', { command: 'cache-cost' }, async ($, e) => {
+    const arg = e.args.trim()
+    if (arg === 'stats') return { text: summarize(await loadLog($)) }
+    if (arg) return { text: 'Usage: /cache-cost (show or hide) · /cache-cost stats' }
     const hidden = await update($, isHidden, h => !h)
     return { text: hidden ? 'Cache cost estimate hidden.' : 'Cache cost estimate shown.' }
   })
@@ -226,8 +246,13 @@ export const register: Register = on => {
     if (e.agentId !== undefined) return yield* next(e)
     const sentAt = await $.clock.now()
     const rows = await rowsOf($, LOOKBACK_ROWS + 6)
+    const pending = mem.pending
+    mem.pending = null
     const result = yield* next(e)
-    if (result.usage) await recordStep($, rows, sentAt, result.usage)
+    if (result.usage) {
+      await recordStep($, rows, sentAt, result.usage)
+      if (pending) await logSample($, pending, result.usage)
+    }
     return result
   })
 
@@ -263,6 +288,23 @@ export const register: Register = on => {
   on('session.end', ($, e, next) => {
     mem.lastTurnEnd = undefined
     mem.note = ''
+    return next(e)
+  })
+
+  // Snapshot what the band predicts for a prompt that starts a turn, so its
+  // first response can be compared against it (`/cache-cost stats`).
+  on('prompt.submit', async ($, e, next) => {
+    const est = await read($, estimate)
+    if (!e.command && !mem.isTurnRunning && est) {
+      const now = await $.clock.now()
+      const c = costOf(est, now, e.text.length)
+      mem.pending = {
+        at: now,
+        model: est.model,
+        note: est.note,
+        predicted: { read: c.readTokens, write: c.writeTokens, usd: c.usd },
+      }
+    }
     return next(e)
   })
 

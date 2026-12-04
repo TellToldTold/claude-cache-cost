@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Estimate } from '../types'
-import { type Anchors, type Row, FIVE_MIN, ONE_HOUR, costOf, forgetBefore, locate } from './estimate'
+import { type Anchors, type Row, FIVE_MIN, ONE_HOUR, actualCost, costOf, forgetBefore, locate, summarize } from './estimate'
 
 const row = (uuid: string, text = ''): Row => ({ uuid, role: 'user', text, toolUses: [] })
 const MODEL = 'claude-opus-5-5'
@@ -90,4 +90,33 @@ test('a 1h write costs 2x input', () => {
   expect(c.writeTokens).toBe(10_100)
   // read 90k * $0.20 + write 10.1k * $4 * 2
   expect(Math.abs(c.usd - (0.018 + 0.0808)) < 1e-9).toBe(true)
+})
+
+test('actual cost prices reads, 1h writes and the rest as 5 min', () => {
+  const a = actualCost({
+    input_tokens: 10,
+    cache_read_input_tokens: 90_000,
+    cache_creation_input_tokens: 10_000,
+    ephemeral_1h_input_tokens: 10_000,
+    model: MODEL,
+  })
+  expect(a.read).toBe(90_000)
+  expect(a.write).toBe(10_010)
+  // 90k * $0.20 + 10k * $4 * 2 + 10 * $4
+  expect(Math.abs(a.usd - (0.018 + 0.08 + 0.00004)) < 1e-9).toBe(true)
+})
+
+test('stats count a read as right within 5%, and list the misses', () => {
+  const s = (note: string, pRead: number, aRead: number) => ({
+    at: T0,
+    model: MODEL,
+    note,
+    predicted: { read: pRead, write: 1000, usd: 0.1 },
+    actual: { read: aRead, write: 1000, usd: 0.1 },
+  })
+  const out = summarize([s('', 100_000, 98_000), s('rewound', 100_000, 20_000)])
+  expect(out.includes('All: 2 prompts · cache read right 1/2')).toBe(true)
+  expect(out.includes('rewound: 1 prompts · cache read right 0/1')).toBe(true)
+  expect(out.includes('read predicted 100k, actual 20k')).toBe(true)
+  expect(summarize([]).startsWith('No prompts recorded yet')).toBe(true)
 })
